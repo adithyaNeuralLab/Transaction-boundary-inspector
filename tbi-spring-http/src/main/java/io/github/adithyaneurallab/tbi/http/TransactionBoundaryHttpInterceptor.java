@@ -23,11 +23,35 @@ import java.util.Objects;
  */
 public class TransactionBoundaryHttpInterceptor implements ClientHttpRequestInterceptor {
 
-    /** Optional request attribute allowing callers to supply a known route template. */
+    /** Optional request attribute name reserved for route template hints. */
     public static final String ROUTE_TEMPLATE_ATTRIBUTE = "io.github.adithyaneurallab.tbi.routeTemplate";
+
+    private static final ThreadLocal<String> ROUTE_TEMPLATE_HINT = new ThreadLocal<>();
 
     private final BoundaryInspector inspector;
     private final ClientType clientType;
+
+    /**
+     * Scopes a known route template hint to outbound HTTP calls executed within {@code action}.
+     * Compatible with Spring Framework 6.1+ (where {@code HttpRequest.getAttributes()} does not exist).
+     */
+    public static <T> T withRouteTemplate(String routeTemplate, java.util.function.Supplier<T> action) {
+        String previous = ROUTE_TEMPLATE_HINT.get();
+        if (routeTemplate != null && !routeTemplate.isBlank()) {
+            ROUTE_TEMPLATE_HINT.set(routeTemplate);
+        } else {
+            ROUTE_TEMPLATE_HINT.remove();
+        }
+        try {
+            return action.get();
+        } finally {
+            if (previous != null) {
+                ROUTE_TEMPLATE_HINT.set(previous);
+            } else {
+                ROUTE_TEMPLATE_HINT.remove();
+            }
+        }
+    }
 
     public TransactionBoundaryHttpInterceptor(BoundaryInspector inspector, ClientType clientType) {
         this.inspector = Objects.requireNonNull(inspector, "inspector must not be null");
@@ -96,14 +120,9 @@ public class TransactionBoundaryHttpInterceptor implements ClientHttpRequestInte
     }
 
     private static String extractRouteTemplate(HttpRequest request) {
-        Object attr = request.getAttributes().get(ROUTE_TEMPLATE_ATTRIBUTE);
-        if (attr instanceof String s && !s.isBlank()) {
-            return s;
-        }
-        // Spring's RestClient / RestTemplate URI template attribute when available
-        Object springTemplate = request.getAttributes().get("org.springframework.web.client.RestClient.uriTemplate");
-        if (springTemplate instanceof String s && !s.isBlank()) {
-            return s;
+        String hint = ROUTE_TEMPLATE_HINT.get();
+        if (hint != null && !hint.isBlank()) {
+            return hint;
         }
         return null;
     }
