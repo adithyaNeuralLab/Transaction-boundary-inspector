@@ -76,6 +76,20 @@ public final class SpringTransactionContextProvider implements TransactionContex
             }
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
+                public void suspend() {
+                    if (TransactionSynchronizationManager.hasResource(CORRELATION_ID_KEY)) {
+                        TransactionSynchronizationManager.unbindResourceIfPossible(CORRELATION_ID_KEY);
+                    }
+                }
+
+                @Override
+                public void resume() {
+                    if (!TransactionSynchronizationManager.hasResource(CORRELATION_ID_KEY)) {
+                        TransactionSynchronizationManager.bindResource(CORRELATION_ID_KEY, newId);
+                    }
+                }
+
+                @Override
                 public void beforeCommit(boolean ro) {
                     TransactionTimelineEngine te = timelineEngine;
                     if (te != null) {
