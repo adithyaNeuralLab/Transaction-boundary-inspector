@@ -1,6 +1,4 @@
-# Transaction Boundary Inspector
-
-## GitHub Actions workflow for CI verification and optional GitHub Packages publish
+# CI verification and Maven Central Portal publishing workflow
 name: CI
 
 on:
@@ -27,13 +25,11 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
           cache: 'maven'
-          server-id: github
-          settings-path: ${{ github.workspace }}
 
       - name: Build and verify
         run: mvn -B clean verify
 
-  publish:
+  publish-central:
     needs: build
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
@@ -41,16 +37,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up JDK 17 and GPG
         uses: actions/setup-java@v4
         with:
           java-version: '17'
           distribution: 'temurin'
           cache: 'maven'
-          server-id: github
-          settings-path: ${{ github.workspace }}
+          server-id: central
+          server-username: MAVEN_CENTRAL_USERNAME
+          server-password: MAVEN_CENTRAL_PASSWORD
+          gpg-private-key: ${{ secrets.GPG_PRIVATE_KEY }}
+          gpg-passphrase: MAVEN_GPG_PASSPHRASE
 
-      - name: Publish to GitHub Packages
+      - name: Publish to Maven Central Portal (io.github.adithyaneurallab)
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: mvn -B -s $GITHUB_WORKSPACE/settings.xml deploy -Prelease -DskipTests
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.CENTRAL_PASSWORD }}
+          MAVEN_GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
+        run: mvn -B deploy -Prelease -DskipTests -Dgpg.passphrase="$MAVEN_GPG_PASSPHRASE"

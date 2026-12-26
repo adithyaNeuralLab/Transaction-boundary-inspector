@@ -26,16 +26,9 @@ A production-ready, multi-module Maven library for **Java 17+**, **Spring Boot 3
 
 ## Installation
 
-Add the starter from **GitHub Packages**:
+Add the starter from **Maven Central** (`io.github.adithyaneurallab`):
 
 ```xml
-<repositories>
-    <repository>
-        <id>github</id>
-        <url>https://maven.pkg.github.com/adithyaNeuralLab/Transaction-boundary-inspector</url>
-    </repository>
-</repositories>
-
 <dependencies>
     <dependency>
         <groupId>io.github.adithyaneurallab</groupId>
@@ -186,7 +179,7 @@ mvn clean verify
 # Run the demo comparing outside vs inside transaction
 mvn -pl tbi-demo spring-boot:run
 
-# Publish to GitHub Packages (requires settings.xml with server id "github")
+# Publish to Maven Central Portal (requires server id "central" in settings.xml + GPG key)
 mvn deploy -Prelease -DskipTests
 ```
 
