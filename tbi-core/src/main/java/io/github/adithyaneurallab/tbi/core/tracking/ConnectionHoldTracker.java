@@ -48,18 +48,24 @@ public final class ConnectionHoldTracker {
     }
 
     /**
-     * Looks up the oldest currently active connection lease correlated with the given transaction
-     * correlation ID (preferred) or owning thread ID (fallback when correlation ID is absent).
+     * Looks up a currently active connection lease correlated with the given transaction
+     * correlation ID (preferred). If none matches by correlation ID, falls back to the most recent
+     * uncorrelated lease owned by {@code threadId} (covers frameworks such as Spring's
+     * {@code DataSourceTransactionManager} that acquire the JDBC connection inside
+     * {@code doBegin()} before {@code isActualTransactionActive()} becomes {@code true}).
      */
     public Optional<ConnectionLease> findActiveLease(String transactionCorrId, long threadId) {
         if (transactionCorrId != null && !transactionCorrId.isBlank()) {
-            return activeById.values().stream()
+            Optional<ConnectionLease> exact = activeById.values().stream()
                     .filter(lease -> transactionCorrId.equals(lease.transactionCorrId()))
                     .min(Comparator.comparingLong(ConnectionLease::checkoutNanos));
+            if (exact.isPresent()) {
+                return exact;
+            }
         }
         return activeById.values().stream()
                 .filter(lease -> lease.ownerThreadId() == threadId && lease.transactionCorrId() == null)
-                .min(Comparator.comparingLong(ConnectionLease::checkoutNanos));
+                .max(Comparator.comparingLong(ConnectionLease::checkoutNanos));
     }
 
     /**
