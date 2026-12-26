@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.github.adithyaneurallab</groupId>
         <artifactId>transaction-boundary-inspector-parent</artifactId>
-        <version>1.0.0</version>
+        <version>1.1.0</version>
     </parent>
 
     <artifactId>tbi-spring-boot-starter</artifactId>
@@ -35,6 +35,16 @@
         <dependency>
             <groupId>io.github.adithyaneurallab</groupId>
             <artifactId>tbi-micrometer</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.github.adithyaneurallab</groupId>
+            <artifactId>tbi-opentelemetry</artifactId>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>io.github.adithyaneurallab</groupId>
+            <artifactId>tbi-actuator</artifactId>
             <optional>true</optional>
         </dependency>
 

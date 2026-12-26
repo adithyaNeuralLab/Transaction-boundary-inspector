@@ -22,7 +22,7 @@ public final class StructuredJsonLogger implements BoundaryEventListener {
     @Override
     public void onEvent(BoundaryEvent event) {
         String json = toJson(event);
-        if (event.severity() == Severity.HIGH) {
+        if (event.severity() == Severity.HIGH || event.severity() == Severity.CRITICAL) {
             log.error("{}", json);
         } else if (event.severity() == Severity.WARN) {
             log.warn("{}", json);
@@ -43,6 +43,12 @@ public final class StructuredJsonLogger implements BoundaryEventListener {
         }
         if (e.traceContext().spanId() != null) {
             appendString(sb, "spanId", e.traceContext().spanId(), true);
+        }
+        if (e.traceContext().parentSpanId() != null) {
+            appendString(sb, "parentSpanId", e.traceContext().parentSpanId(), true);
+        }
+        if (e.traceContext().serviceName() != null) {
+            appendString(sb, "serviceName", e.traceContext().serviceName(), true);
         }
         appendString(sb, "httpMethod", e.httpMethod(), true);
         appendString(sb, "destinationHost", e.destinationHost(), true);
@@ -112,6 +118,12 @@ public final class StructuredJsonLogger implements BoundaryEventListener {
             appendNumber(sb, "totalConnections", pool.totalConnections(), true);
             if (pool.maxConnections() != null) {
                 appendNumber(sb, "maxConnections", pool.maxConnections(), true);
+            }
+            if (pool.lastAcquireLatencyNanos() != null) {
+                appendNumber(sb, "lastAcquireLatencyMs", roundMs(pool.lastAcquireLatencyNanos()), true);
+            }
+            if (pool.provenance() != null) {
+                appendString(sb, "provenance", pool.provenance().name(), true);
             }
             sb.append('}');
         }

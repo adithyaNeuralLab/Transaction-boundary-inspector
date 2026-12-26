@@ -21,6 +21,10 @@ public final class RecommendationEngine {
             }
             case TRANSACTION_ACTIVE ->
                     "An active database transaction was open during this outbound HTTP call. Although no JDBC connection checkout was confirmed, move remote I/O outside the @Transactional method (e.g., programmatic TransactionTemplate or after-commit callback) where consistency requirements permit.";
+            case ASYNC_INHERITED ->
+                    "An asynchronous task executed with an explicitly inherited transaction correlation ID. Confirm it does not share a non-thread-safe JDBC connection or hold the parent transaction open.";
+            case ASYNC_INDEPENDENT ->
+                    "Asynchronous task executed independently without an active thread-local transaction.";
             case UNKNOWN ->
                     "Transaction state could not be verified reliably (for example, missing reactive context propagation). Confirm whether a reactive or imperative transaction wraps this call and propagate context explicitly.";
             case INACTIVE ->

@@ -1,4 +1,6 @@
+io.github.adithyaneurallab.tbi.starter.TransactionBoundaryOpenTelemetryAutoConfiguration
 io.github.adithyaneurallab.tbi.starter.TransactionBoundaryTracingAutoConfiguration
 io.github.adithyaneurallab.tbi.starter.TransactionBoundaryMicrometerAutoConfiguration
 io.github.adithyaneurallab.tbi.starter.TransactionBoundaryInspectorAutoConfiguration
 io.github.adithyaneurallab.tbi.starter.TransactionBoundaryWebClientAutoConfiguration
+io.github.adithyaneurallab.tbi.starter.TransactionBoundaryActuatorAutoConfiguration

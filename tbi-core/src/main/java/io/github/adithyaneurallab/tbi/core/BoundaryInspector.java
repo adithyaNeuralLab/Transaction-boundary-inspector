@@ -1,5 +1,8 @@
 package io.github.adithyaneurallab.tbi.core;
 
+import io.github.adithyaneurallab.tbi.core.alert.AlertEvent;
+import io.github.adithyaneurallab.tbi.core.alert.AlertNotifier;
+import io.github.adithyaneurallab.tbi.core.anomaly.AnomalyDetector;
 import io.github.adithyaneurallab.tbi.core.config.InspectorConfig;
 import io.github.adithyaneurallab.tbi.core.model.BoundaryEvent;
 import io.github.adithyaneurallab.tbi.core.model.CallOutcome;
@@ -13,14 +16,18 @@ import io.github.adithyaneurallab.tbi.core.model.StackFrameInfo;
 import io.github.adithyaneurallab.tbi.core.model.TraceContext;
 import io.github.adithyaneurallab.tbi.core.model.TransactionBoundaryViolationException;
 import io.github.adithyaneurallab.tbi.core.model.TransactionSnapshot;
+import io.github.adithyaneurallab.tbi.core.policy.BoundaryRule;
 import io.github.adithyaneurallab.tbi.core.policy.RecommendationEngine;
+import io.github.adithyaneurallab.tbi.core.policy.RuleEngine;
 import io.github.adithyaneurallab.tbi.core.policy.SeverityEvaluator;
+import io.github.adithyaneurallab.tbi.core.sanitize.RedactionPolicy;
 import io.github.adithyaneurallab.tbi.core.sanitize.StackTraceCapture;
 import io.github.adithyaneurallab.tbi.core.sanitize.UrlSanitizer;
 import io.github.adithyaneurallab.tbi.core.spi.BoundaryEventListener;
 import io.github.adithyaneurallab.tbi.core.spi.PoolMetricsProvider;
 import io.github.adithyaneurallab.tbi.core.spi.TraceContextProvider;
 import io.github.adithyaneurallab.tbi.core.spi.TransactionContextProvider;
+import io.github.adithyaneurallab.tbi.core.timeline.TransactionTimelineEngine;
 import io.github.adithyaneurallab.tbi.core.tracking.CallDeduplicationGuard;
 import io.github.adithyaneurallab.tbi.core.tracking.ConnectionHoldTracker;
 import io.github.adithyaneurallab.tbi.core.tracking.ConnectionHoldTracker.ConnectionLease;
@@ -53,7 +60,13 @@ public final class BoundaryInspector {
     private final ConnectionHoldTracker connectionHoldTracker;
     private final CallDeduplicationGuard deduplicationGuard;
     private final List<BoundaryEventListener> listeners;
+    private final TransactionTimelineEngine timelineEngine;
+    private final AnomalyDetector anomalyDetector;
+    private final RuleEngine ruleEngine;
+    private final List<AlertNotifier> alertNotifiers;
+    private final RedactionPolicy redactionPolicy;
 
+    /** Backward-compatible v1.0.0 constructor. */
     public BoundaryInspector(
             InspectorConfig config,
             TransactionContextProvider transactionProvider,
@@ -62,6 +75,24 @@ public final class BoundaryInspector {
             ConnectionHoldTracker connectionHoldTracker,
             List<BoundaryEventListener> listeners
     ) {
+        this(config, transactionProvider, traceProvider, poolMetricsProvider, connectionHoldTracker,
+                listeners, new TransactionTimelineEngine(), new AnomalyDetector(), new RuleEngine(),
+                List.of(), RedactionPolicy.defaults());
+    }
+
+    public BoundaryInspector(
+            InspectorConfig config,
+            TransactionContextProvider transactionProvider,
+            TraceContextProvider traceProvider,
+            PoolMetricsProvider poolMetricsProvider,
+            ConnectionHoldTracker connectionHoldTracker,
+            List<BoundaryEventListener> listeners,
+            TransactionTimelineEngine timelineEngine,
+            AnomalyDetector anomalyDetector,
+            RuleEngine ruleEngine,
+            List<AlertNotifier> alertNotifiers,
+            RedactionPolicy redactionPolicy
+    ) {
         this.config = config != null ? config : InspectorConfig.defaults();
         this.transactionProvider = transactionProvider != null ? transactionProvider : TransactionContextProvider.inactive();
         this.traceProvider = traceProvider != null ? traceProvider : TraceContextProvider.empty();
@@ -69,6 +100,33 @@ public final class BoundaryInspector {
         this.connectionHoldTracker = connectionHoldTracker != null ? connectionHoldTracker : new ConnectionHoldTracker();
         this.deduplicationGuard = new CallDeduplicationGuard();
         this.listeners = new CopyOnWriteArrayList<>(listeners != null ? listeners : List.of());
+        this.timelineEngine = timelineEngine != null ? timelineEngine : new TransactionTimelineEngine();
+        this.anomalyDetector = anomalyDetector != null ? anomalyDetector : new AnomalyDetector();
+        this.ruleEngine = ruleEngine != null ? ruleEngine : new RuleEngine();
+        this.alertNotifiers = new CopyOnWriteArrayList<>(alertNotifiers != null ? alertNotifiers : List.of());
+        this.redactionPolicy = redactionPolicy != null ? redactionPolicy : RedactionPolicy.defaults();
+    }
+
+    public TransactionTimelineEngine timelineEngine() {
+        return timelineEngine;
+    }
+
+    public AnomalyDetector anomalyDetector() {
+        return anomalyDetector;
+    }
+
+    public RuleEngine ruleEngine() {
+        return ruleEngine;
+    }
+
+    public RedactionPolicy redactionPolicy() {
+        return redactionPolicy;
+    }
+
+    public void addAlertNotifier(AlertNotifier notifier) {
+        if (notifier != null) {
+            alertNotifiers.add(notifier);
+        }
     }
 
     public InspectorConfig config() {
@@ -153,8 +211,28 @@ public final class BoundaryInspector {
 
         boolean strictBlock = SeverityEvaluator.shouldBlockInStrictMode(evidence, config);
         Severity severity = strictBlock ? Severity.HIGH : SeverityEvaluator.evaluate(evidence, null, config);
+        String callerClass = stack.isEmpty() ? null : stack.get(0).className();
+        var ruleMatch = ruleEngine.evaluate(new BoundaryRule.RuleContext(
+                tx.state(), evidence, request.clientType(), dest.host(), dest.routeTemplate(),
+                normalizeMethod(request.method()), null,
+                holdAtDispatch != null ? holdAtDispatch.elapsedHoldNanosAtDispatch() : null,
+                callerClass
+        ));
+        if (ruleMatch.isPresent()) {
+            if (ruleMatch.get().severity().ordinal() > severity.ordinal()) {
+                severity = ruleMatch.get().severity();
+            }
+            if (config.strictMode() && ruleMatch.get().blockInStrictMode()) {
+                strictBlock = true;
+            }
+        }
         CallOutcome startOutcome = strictBlock ? CallOutcome.BLOCKED : CallOutcome.UNKNOWN;
         String recommendation = RecommendationEngine.recommend(evidence, startOutcome);
+
+        if (tx.correlationId() != null) {
+            safeRun(() -> timelineEngine.onHttpStart(
+                    tx.correlationId(), normalizeMethod(request.method()), dest.host(), dest.routeTemplate(), evidence, severity));
+        }
 
         BoundaryEvent startEvent = new BoundaryEvent(
                 UUID.randomUUID().toString(),
@@ -222,8 +300,56 @@ public final class BoundaryInspector {
         }
         PoolMetricsSnapshot poolMetrics = handle.dataSourceAlias != null ? safePoolMetrics(handle.dataSourceAlias) : null;
         Severity severity = SeverityEvaluator.evaluate(handle.evidence, durationNanos, config);
+        String callerClass = handle.stack.isEmpty() ? null : handle.stack.get(0).className();
+        var ruleMatch = ruleEngine.evaluate(new BoundaryRule.RuleContext(
+                handle.tx.state(), handle.evidence, handle.request.clientType(),
+                handle.destination.host(), handle.destination.routeTemplate(),
+                normalizeMethod(handle.request.method()), null,
+                holdSnapshot != null ? holdSnapshot.finalHoldNanosAfterRelease() : null,
+                callerClass
+        ));
+        if (ruleMatch.isPresent() && ruleMatch.get().severity().ordinal() > severity.ordinal()) {
+            severity = ruleMatch.get().severity();
+        }
         CallOutcome safeOutcome = outcome != null ? outcome : CallOutcome.UNKNOWN;
         String recommendation = RecommendationEngine.recommend(handle.evidence, safeOutcome);
+
+        Severity finalSeverity = severity;
+        if (handle.tx.correlationId() != null) {
+            safeRun(() -> timelineEngine.onHttpComplete(
+                    handle.tx.correlationId(), normalizeMethod(handle.request.method()),
+                    handle.destination.host(), handle.destination.routeTemplate(),
+                    durationNanos, handle.evidence, safeOutcome, finalSeverity));
+        }
+        String destKey = normalizeMethod(handle.request.method()) + " " + handle.destination.host() + handle.destination.routeTemplate();
+        safeRun(() -> anomalyDetector.observe(AnomalyDetector.MetricKind.HTTP_DURATION, destKey, durationNanos)
+                .ifPresent(anomaly -> emitAlert(new AlertEvent(
+                        UUID.randomUUID().toString(),
+                        "HTTP_DURATION_ANOMALY",
+                        Severity.HIGH,
+                        Instant.now(),
+                        handle.tx.correlationId(),
+                        "Outbound HTTP duration anomaly detected",
+                        "route=" + destKey + ", observedMs=" + (anomaly.observedNanos() / 1_000_000.0)
+                                + ", baselineMeanMs=" + (anomaly.baselineMeanNanos() / 1_000_000.0)
+                                + ", zScore=" + anomaly.zScore(),
+                        anomaly.note()
+                ))));
+        if (holdSnapshot != null && holdSnapshot.finalHoldNanosAfterRelease() != null) {
+            long holdNanos = holdSnapshot.finalHoldNanosAfterRelease();
+            safeRun(() -> anomalyDetector.observe(AnomalyDetector.MetricKind.CONNECTION_HOLD, handle.dataSourceAlias, holdNanos)
+                    .ifPresent(anomaly -> emitAlert(new AlertEvent(
+                            UUID.randomUUID().toString(),
+                            "CONNECTION_HOLD_ANOMALY",
+                            Severity.HIGH,
+                            Instant.now(),
+                            handle.tx.correlationId(),
+                            "JDBC connection hold anomaly detected",
+                            "dataSource=" + handle.dataSourceAlias + ", observedMs=" + (anomaly.observedNanos() / 1_000_000.0)
+                                    + ", zScore=" + anomaly.zScore(),
+                            anomaly.note()
+                    ))));
+        }
 
         BoundaryEvent completionEvent = new BoundaryEvent(
                 UUID.randomUUID().toString(),
@@ -251,6 +377,36 @@ public final class BoundaryInspector {
         );
 
         dispatchEvent(completionEvent);
+        if (severity == Severity.CRITICAL || severity == Severity.HIGH) {
+            emitAlert(new AlertEvent(
+                    UUID.randomUUID().toString(),
+                    "BOUNDARY_" + severity.name(),
+                    severity,
+                    completionEvent.timestamp(),
+                    handle.tx.correlationId(),
+                    "Outbound HTTP call inside database boundary (" + handle.evidence + ")",
+                    normalizeMethod(handle.request.method()) + " " + handle.destination.host() + handle.destination.routeTemplate(),
+                    recommendation
+            ));
+        }
+    }
+
+    private void emitAlert(AlertEvent alert) {
+        for (AlertNotifier notifier : alertNotifiers) {
+            try {
+                notifier.notify(alert);
+            } catch (Throwable ex) {
+                log.debug("AlertNotifier threw {} (suppressed)", ex.getClass().getName());
+            }
+        }
+    }
+
+    private static void safeRun(Runnable action) {
+        try {
+            action.run();
+        } catch (Throwable ex) {
+            log.debug("Diagnostic hook threw {} (suppressed)", ex.getClass().getName());
+        }
     }
 
     private void dispatchEvent(BoundaryEvent event) {

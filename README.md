@@ -1,12 +1,14 @@
-# Transaction Boundary Inspector
+# Transaction Boundary Inspector (v1.1.0)
 
-A production-ready, multi-module Maven library for **Java 17+**, **Spring Boot 3**, **Spring JDBC**, and **Spring-managed JPA transactions** that detects outbound HTTP calls initiated while a database transaction is active — and identifies cases where a JDBC connection is demonstrably held during the remote call.
+A production-grade, multi-module Maven library for **Java 17+**, **Spring Boot 3**, **Spring JDBC**, and **Spring-managed JPA transactions** that provides transaction boundary detection, lifecycle timelines, statistical anomaly detection, pluggable policy rules, SQL timing, async boundary tracking, and a lightweight observability dashboard.
 
-> **Important Distinctions**
-> - `TRANSACTION_ACTIVE` does **not** prove a JDBC connection is checked out. Spring JDBC/JPA often acquire connections lazily on the first SQL statement or flush.
-> - `CONNECTION_HELD` means a connection checked out through the optional `InspectingDataSource` wrapper was not yet logically closed during the call.
-> - `UNKNOWN` means transaction state could not be reliably verified (for example, missing Reactor context) and is reported explicitly rather than silently treated as inactive.
-> - Severity (`INFO`, `WARN`, `HIGH`) communicates **risk**, not proof of connection pool exhaustion.
+> **Strict Evidence & Semantic Guarantees**
+> - `TRANSACTION_ACTIVE` does **not** prove a JDBC connection is checked out. Spring JDBC/JPA often acquire connections lazily upon the first SQL statement or flush.
+> - `CONNECTION_HELD` means a connection obtained through `InspectingDataSource` was checked out and not yet logically closed during the call.
+> - `ASYNC_INHERITED` means an async task explicitly carried a parent transaction correlation ID across a thread boundary (thread-local propagation is **never** assumed).
+> - `ASYNC_INDEPENDENT` means an async task ran on another thread without an active thread-local transaction.
+> - `UNKNOWN` means transaction state could not be reliably verified (e.g., missing Reactor context) and is reported explicitly rather than silently treated as inactive.
+> - Severity (`INFO`, `WARN`, `HIGH`, `CRITICAL`) and anomaly alerts communicate **risk or statistical deviation**, **never** confirmed connection pool exhaustion.
 
 ---
 
@@ -14,13 +16,19 @@ A production-ready, multi-module Maven library for **Java 17+**, **Spring Boot 3
 
 | Module | Description |
 | :--- | :--- |
-| `tbi-core` | Framework-independent Java 17 detection core, model, sanitization, connection-hold tracker, deduplication guard, policy engine, and structured JSON logger (zero Spring dependencies). |
-| `tbi-jdbc` | Optional `InspectingDataSource` wrapper, `SpringTransactionContextProvider` (`TransactionSynchronizationManager`), `DataSourceBeanPostProcessor`, and optional `HikariPoolMetricsProvider`. |
+| `tbi-core` | Framework-independent Java 17 core (zero Spring dependencies): `BoundaryInspector`, `TransactionTimelineEngine`, `AnomalyDetector` (Welford rolling baselines), `RuleEngine`, `RedactionPolicy`, `AlertNotifier` SPI, `AsyncEventDispatcher`, `ConnectionHoldTracker`, `CallDeduplicationGuard`, `UrlSanitizer`, and `StructuredJsonLogger`. |
+| `tbi-jdbc` | Optional `InspectingDataSource` (checkout, acquisition latency, logical close, redacted SQL execution timing), `SpringTransactionContextProvider` (lifecycle & synchronization callbacks), `DataSourceBeanPostProcessor`, `HikariPoolMetricsProvider` (`Provenance.CONTEXTUAL`), and `TransactionBoundaryExecutor` (`ExecutorService`, `CompletableFuture`, `@Async`). |
 | `tbi-spring-http` | `ClientHttpRequestInterceptor` for Spring `RestClient` and `RestTemplate`. |
 | `tbi-webclient` | Optional reactive `WebClient` `ExchangeFilterFunction` using Reactor `Context` and Spring reactive transaction APIs. |
+| `tbi-jdk-httpclient` | Optional wrapper for Java 11+ `java.net.http.HttpClient` (`send` and `sendAsync`). |
+| `tbi-okhttp` | Optional OkHttp `Interceptor` (`TransactionBoundaryOkHttpInterceptor`). |
+| `tbi-httpclient5` | Optional Apache HttpClient 5 `ExecChainHandler` (`TransactionBoundaryExecChainHandler`). |
+| `tbi-openfeign` | Optional OpenFeign `Client` decorator (`InspectingFeignClient`). |
 | `tbi-micrometer` | Optional Micrometer counters and timers with strictly bounded, low-cardinality tags. |
+| `tbi-opentelemetry` | Optional read-only OpenTelemetry enrichment (`traceId`, `spanId`, `serviceName`) without creating duplicate spans. |
+| `tbi-actuator` | Optional Spring Boot Actuator endpoint (`/actuator/tbi-timelines`), `SpringApplicationEventAlertNotifier`, and lightweight HTML dashboard (`/tbi/dashboard`). |
 | `tbi-spring-boot-starter` | Spring Boot 3 auto-configuration starter (`AutoConfiguration.imports`) with `tbi.*` properties. |
-| `tbi-demo` | Runnable Spring Boot 3 demo comparing outbound HTTP calls outside a transaction, inside a lazy transaction, and inside a transaction holding a JDBC connection. |
+| `tbi-demo` | Runnable Spring Boot 3 demo comparing outbound HTTP calls outside a transaction, inside a lazy transaction, and inside a transaction holding a JDBC connection (with `/tbi/dashboard`). |
 
 ---
 
@@ -33,26 +41,55 @@ Add the starter from **Maven Central** (`io.github.adithyaneurallab`):
     <dependency>
         <groupId>io.github.adithyaneurallab</groupId>
         <artifactId>tbi-spring-boot-starter</artifactId>
-        <version>1.0.0</version>
+        <version>1.1.0</version>
     </dependency>
-    <!-- Optional: Micrometer metrics -->
+    <!-- Optional integrations -->
     <dependency>
         <groupId>io.github.adithyaneurallab</groupId>
         <artifactId>tbi-micrometer</artifactId>
-        <version>1.0.0</version>
+        <version>1.1.0</version>
     </dependency>
-    <!-- Optional: Reactive WebClient integration -->
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-opentelemetry</artifactId>
+        <version>1.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-actuator</artifactId>
+        <version>1.1.0</version>
+    </dependency>
     <dependency>
         <groupId>io.github.adithyaneurallab</groupId>
         <artifactId>tbi-webclient</artifactId>
-        <version>1.0.0</version>
+        <version>1.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-jdk-httpclient</artifactId>
+        <version>1.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-okhttp</artifactId>
+        <version>1.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-httpclient5</artifactId>
+        <version>1.1.0</version>
+    </dependency>
+    <dependency>
+        <groupId>io.github.adithyaneurallab</groupId>
+        <artifactId>tbi-openfeign</artifactId>
+        <version>1.1.0</version>
     </dependency>
 </dependencies>
 ```
 
 ---
 
-## Configuration Example (`application.yml`)
+## Configuration Reference (`application.yml`)
 
 ```yaml
 tbi:
@@ -61,122 +98,76 @@ tbi:
     - REST_CLIENT
     - REST_TEMPLATE
     - WEB_CLIENT
+    - OPEN_FEIGN
+    - APACHE_HTTPCLIENT5
+    - OKHTTP
+    - JDK_HTTPCLIENT
   application-packages:
     - com.example.orders
   excluded-destinations:
     - /actuator
-    - internal-health.local
   connection-held-threshold: 200ms
   max-stack-depth: 8
   sampling-rate: 1.0
   emit-inactive-calls: false
-  strict-mode: false              # Observation-only by default; enable in tests only
+  strict-mode: false
   strict-mode-block-on-transaction-active: true
   strict-mode-block-on-connection-held: true
   strict-mode-block-on-unknown: false
   structured-json-logging: true
   wrap-data-sources: true
+  sql-timing-enabled: true
+  max-completed-timelines: 256
+  max-events-per-timeline: 128
+  slow-transaction-warn-threshold: 500ms
+  slow-transaction-critical-threshold: 2s
+  transaction-leak-threshold: 30s
+  repeated-call-warn-threshold: 2
+  n-plus-one-threshold: 4
+  anomaly-min-samples: 30
+  anomaly-z-score-threshold: 3.0
+  redaction-patterns:
+    - "SSN-\\d{3}-\\d{2}-\\d{4}"
+  async-dispatch-enabled: false
+  async-queue-capacity: 1024
 ```
 
 ---
 
-## Example Report (Structured JSON)
+## Actuator Endpoints & Dashboard
 
-### 1. Outbound HTTP call while a JDBC connection is demonstrably held (`CONNECTION_HELD` / `HIGH`)
-
-```json
-{
-  "eventId": "f4c0c2f0-9a14-4d8e-8d2f-1c4f9b7e2101",
-  "callId": "b8c4e5f1-21aa-48d9-9b44-7e01f2c9a321",
-  "phase": "COMPLETION",
-  "timestamp": "2026-12-26T04:10:00.123Z",
-  "httpMethod": "GET",
-  "destinationHost": "127.0.0.1:8080",
-  "routeTemplate": "/stub/payments/{id}",
-  "clientType": "REST_CLIENT",
-  "evidenceLevel": "CONNECTION_HELD",
-  "severity": "HIGH",
-  "outcome": "SUCCESS",
-  "httpStatusCode": 200,
-  "httpDurationMs": 62.418,
-  "strictModeBlocked": false,
-  "transaction": {
-    "state": "ACTIVE",
-    "name": "io.github.adithyaneurallab.tbi.demo.OrderService.callInsideTransactionHoldingConnection",
-    "readOnly": false,
-    "correlationId": "c1f8a2d4-3b91-49a7-83e2-29b9f0180011"
-  },
-  "dataSourceAlias": "dataSource",
-  "connectionHold": {
-    "dataSourceAlias": "dataSource",
-    "connectionId": "dataSource#conn-2",
-    "elapsedHoldMsAtDispatch": 4.112,
-    "finalHoldMsAfterRelease": null,
-    "overlapMs": 62.418,
-    "stillHeldAtCompletion": true
-  },
-  "stackTrace": [
-    {
-      "class": "io.github.adithyaneurallab.tbi.demo.OrderService",
-      "method": "callInsideTransactionHoldingConnection",
-      "file": "OrderService.java",
-      "line": 42
-    }
-  ],
-  "recommendation": "Move this remote HTTP call outside the database transaction boundary where consistency requirements permit; a JDBC connection was demonstrably held during remote I/O, increasing connection hold duration and pool contention risk."
-}
-```
-
-### 2. Lazy active transaction (`TRANSACTION_ACTIVE` / `WARN`)
-
-```json
-{
-  "phase": "START",
-  "httpMethod": "GET",
-  "destinationHost": "127.0.0.1:8080",
-  "routeTemplate": "/stub/payments/{id}",
-  "clientType": "REST_CLIENT",
-  "evidenceLevel": "TRANSACTION_ACTIVE",
-  "severity": "WARN",
-  "outcome": "UNKNOWN",
-  "transaction": {
-    "state": "ACTIVE",
-    "name": "io.github.adithyaneurallab.tbi.demo.OrderService.callInsideLazyTransaction",
-    "readOnly": false
-  },
-  "recommendation": "An active database transaction was open during this outbound HTTP call. Although no JDBC connection checkout was confirmed, move remote I/O outside the @Transactional method (e.g., programmatic TransactionTemplate or after-commit callback) where consistency requirements permit."
-}
-```
+When `tbi-actuator` is on the classpath:
+- **`GET /actuator/tbi-timelines`** — Active transactions, suspected leaks, and recent completed timelines with SQL/HTTP/connection/async events and diagnostic findings.
+- **`GET /actuator/tbi-timelines/{correlationId}`** — Complete timeline for a single transaction.
+- **`GET /tbi/dashboard`** — Lightweight zero-dependency HTML timeline visualizer.
 
 ---
 
-## Security & Redaction
+## Security & Redaction Guarantees
 
-- Credentials / userinfo (`user:pass@host`), query strings (`?token=...`), fragments (`#...`), headers, and request/response bodies are **never** logged.
-- Dynamic path segments (UUIDs, numeric IDs, emails, and long alphanumeric tokens) are automatically masked when a route template is unavailable.
-- Raw exception messages are never logged — only the exception class name and classified `CallOutcome`.
-- Reporting failures inside any `BoundaryEventListener` are caught and suppressed so application behavior is never altered (except intentional strict-mode rejection before dispatch).
-
----
-
-## Overhead & Limitations
-
-- **Overhead:** Single `System.nanoTime()` read and `TransactionSynchronizationManager` lookup per outbound HTTP call; stack trace capture uses Java's lazy `StackWalker` bounded to `tbi.max-stack-depth`. No connections are ever acquired for inspection.
-- **Limitations:**
-  - Unwrapped `DataSource` instances cannot prove `CONNECTION_HELD` and report `TRANSACTION_ACTIVE` instead.
-  - Reactive flows require Reactor `Context` propagation; without a `TransactionContext` in context, state is reported as `UNKNOWN`.
-  - Micrometer labels are strictly bounded (`client`, `evidence`, `severity`, `outcome`, `method`, `ds_alias`) to prevent cardinality explosions.
-  - Pool metrics (`HikariPoolMetricsProvider`) are purely contextual and do not prove causation.
+- Credentials / userinfo (`user:pass@host`), query strings, fragments, HTTP headers, request/response bodies, and SQL parameter bindings are **never** recorded.
+- `RedactionPolicy` strips SQL string/numeric literals, Bearer/Basic auth headers, key/value secrets, and custom regex patterns.
+- Raw exception messages are suppressed by default — only the exception class name and classified `CallOutcome` are emitted.
+- Listener, metric, tracing, alerting, and diagnostic failures are caught and isolated so application flow is never disrupted (except explicit strict-mode rejection prior to dispatch).
 
 ---
 
-## Verification Steps
+## Migration from v1.0.0 to v1.1.0
+
+v1.1.0 is **fully backward compatible** with v1.0.0:
+- Existing 6-argument `BoundaryInspector`, 2-argument `TraceContext`, and 6-argument `PoolMetricsSnapshot` constructors remain supported.
+- All new integrations (`tbi-jdk-httpclient`, `tbi-okhttp`, `tbi-httpclient5`, `tbi-openfeign`, `tbi-opentelemetry`, `tbi-actuator`) are strictly optional modules.
+- `tbi-core` remains zero-Spring and framework-independent.
+
+---
+
+## Verification & Build
 
 ```bash
 # Requires JDK 17+ and Maven 3.8+
 mvn clean verify
 
-# Run the demo comparing outside vs inside transaction
+# Run the demo (exposes /tbi/dashboard and /actuator/tbi-timelines)
 mvn -pl tbi-demo spring-boot:run
 
 # Publish to Maven Central Portal (requires server id "central" in settings.xml + GPG key)

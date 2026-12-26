@@ -20,8 +20,8 @@ public final class SeverityEvaluator {
             InspectorConfig config
     ) {
         return switch (evidenceLevel) {
-            case INACTIVE -> Severity.INFO;
-            case UNKNOWN -> Severity.WARN;
+            case INACTIVE, ASYNC_INDEPENDENT -> Severity.INFO;
+            case UNKNOWN, ASYNC_INHERITED -> Severity.WARN;
             case TRANSACTION_ACTIVE -> Severity.WARN;
             case CONNECTION_HELD -> {
                 if (httpDurationNanos != null
@@ -39,9 +39,9 @@ public final class SeverityEvaluator {
         }
         return switch (evidenceLevel) {
             case CONNECTION_HELD -> config.strictModeBlockOnConnectionHeld();
-            case TRANSACTION_ACTIVE -> config.strictModeBlockOnTransactionActive();
+            case TRANSACTION_ACTIVE, ASYNC_INHERITED -> config.strictModeBlockOnTransactionActive();
             case UNKNOWN -> config.strictModeBlockOnUnknown();
-            case INACTIVE -> false;
+            case INACTIVE, ASYNC_INDEPENDENT -> false;
         };
     }
 }

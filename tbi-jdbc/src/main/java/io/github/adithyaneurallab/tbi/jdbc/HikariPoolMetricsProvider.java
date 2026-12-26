@@ -9,7 +9,9 @@ import javax.sql.DataSource;
 import java.util.function.Function;
 
 /**
- * Optional HikariCP pool metrics reader for contextual correlation.
+ * Enhanced HikariCP pool metrics reader correlating active, idle, pending, maximum pool size,
+ * and last observed acquisition latency while explicitly marking provenance as
+ * {@link PoolMetricsSnapshot.Provenance#CONTEXTUAL}.
  *
  * <p>Does <strong>not</strong> claim causation between an observed HTTP call and pool exhaustion.
  */
@@ -27,7 +29,9 @@ public final class HikariPoolMetricsProvider implements PoolMetricsProvider {
             return null;
         }
         DataSource ds = dataSourceLookup.apply(dataSourceAlias);
+        Long lastAcquireLatency = null;
         if (ds instanceof InspectingDataSource inspecting) {
+            lastAcquireLatency = inspecting.getLastAcquireLatencyNanos();
             ds = inspecting.getDelegate();
         }
         if (ds instanceof HikariDataSource hikari) {
@@ -39,7 +43,9 @@ public final class HikariPoolMetricsProvider implements PoolMetricsProvider {
                         pool.getIdleConnections(),
                         pool.getThreadsAwaitingConnection(),
                         pool.getTotalConnections(),
-                        hikari.getMaximumPoolSize()
+                        hikari.getMaximumPoolSize(),
+                        lastAcquireLatency,
+                        PoolMetricsSnapshot.Provenance.CONTEXTUAL
                 );
             }
         }

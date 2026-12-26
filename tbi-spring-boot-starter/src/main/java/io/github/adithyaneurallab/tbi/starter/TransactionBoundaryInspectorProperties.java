@@ -57,6 +57,45 @@ public class TransactionBoundaryInspectorProperties {
     /** Wrap DataSource beans automatically to track connection checkouts and logical closes. */
     private boolean wrapDataSources = true;
 
+    /** Enable SQL execution timing with redacted literals inside wrapped DataSources. */
+    private boolean sqlTimingEnabled = true;
+
+    /** Maximum number of completed transaction timelines retained in memory. */
+    private int maxCompletedTimelines = 256;
+
+    /** Maximum events recorded per transaction timeline. */
+    private int maxEventsPerTimeline = 128;
+
+    /** Transaction duration warning threshold. */
+    private Duration slowTransactionWarnThreshold = Duration.ofMillis(500);
+
+    /** Transaction duration critical threshold. */
+    private Duration slowTransactionCriticalThreshold = Duration.ofSeconds(2);
+
+    /** Threshold after which an active transaction is flagged as a suspected leak. */
+    private Duration transactionLeakThreshold = Duration.ofSeconds(30);
+
+    /** Repeated calls to the same route inside one transaction before warning. */
+    private int repeatedCallWarnThreshold = 2;
+
+    /** Repeated calls to the same route inside one transaction before N+1 critical finding. */
+    private int nPlusOneThreshold = 4;
+
+    /** Minimum samples required before anomaly detection begins alerting. */
+    private int anomalyMinSamples = 30;
+
+    /** Z-score threshold for statistical anomaly detection. */
+    private double anomalyZScoreThreshold = 3.0;
+
+    /** Additional regex patterns to redact from sanitized SQL and free-text fields. */
+    private List<String> redactionPatterns = List.of();
+
+    /** Enable bounded non-blocking async event dispatching. */
+    private boolean asyncDispatchEnabled = false;
+
+    /** Queue capacity when async dispatching is enabled. */
+    private int asyncQueueCapacity = 1024;
+
     public InspectorConfig toConfig() {
         return InspectorConfig.builder()
                 .enabled(enabled)
@@ -116,4 +155,43 @@ public class TransactionBoundaryInspectorProperties {
 
     public boolean isWrapDataSources() { return wrapDataSources; }
     public void setWrapDataSources(boolean wrapDataSources) { this.wrapDataSources = wrapDataSources; }
+
+    public boolean isSqlTimingEnabled() { return sqlTimingEnabled; }
+    public void setSqlTimingEnabled(boolean sqlTimingEnabled) { this.sqlTimingEnabled = sqlTimingEnabled; }
+
+    public int getMaxCompletedTimelines() { return maxCompletedTimelines; }
+    public void setMaxCompletedTimelines(int maxCompletedTimelines) { this.maxCompletedTimelines = maxCompletedTimelines; }
+
+    public int getMaxEventsPerTimeline() { return maxEventsPerTimeline; }
+    public void setMaxEventsPerTimeline(int maxEventsPerTimeline) { this.maxEventsPerTimeline = maxEventsPerTimeline; }
+
+    public Duration getSlowTransactionWarnThreshold() { return slowTransactionWarnThreshold; }
+    public void setSlowTransactionWarnThreshold(Duration d) { this.slowTransactionWarnThreshold = d; }
+
+    public Duration getSlowTransactionCriticalThreshold() { return slowTransactionCriticalThreshold; }
+    public void setSlowTransactionCriticalThreshold(Duration d) { this.slowTransactionCriticalThreshold = d; }
+
+    public Duration getTransactionLeakThreshold() { return transactionLeakThreshold; }
+    public void setTransactionLeakThreshold(Duration d) { this.transactionLeakThreshold = d; }
+
+    public int getRepeatedCallWarnThreshold() { return repeatedCallWarnThreshold; }
+    public void setRepeatedCallWarnThreshold(int v) { this.repeatedCallWarnThreshold = v; }
+
+    public int getNPlusOneThreshold() { return nPlusOneThreshold; }
+    public void setNPlusOneThreshold(int v) { this.nPlusOneThreshold = v; }
+
+    public int getAnomalyMinSamples() { return anomalyMinSamples; }
+    public void setAnomalyMinSamples(int v) { this.anomalyMinSamples = v; }
+
+    public double getAnomalyZScoreThreshold() { return anomalyZScoreThreshold; }
+    public void setAnomalyZScoreThreshold(double v) { this.anomalyZScoreThreshold = v; }
+
+    public List<String> getRedactionPatterns() { return redactionPatterns; }
+    public void setRedactionPatterns(List<String> v) { this.redactionPatterns = v; }
+
+    public boolean isAsyncDispatchEnabled() { return asyncDispatchEnabled; }
+    public void setAsyncDispatchEnabled(boolean v) { this.asyncDispatchEnabled = v; }
+
+    public int getAsyncQueueCapacity() { return asyncQueueCapacity; }
+    public void setAsyncQueueCapacity(int v) { this.asyncQueueCapacity = v; }
 }

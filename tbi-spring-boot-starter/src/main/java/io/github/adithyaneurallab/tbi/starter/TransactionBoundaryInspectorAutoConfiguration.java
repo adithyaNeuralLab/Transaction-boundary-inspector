@@ -1,12 +1,19 @@
 package io.github.adithyaneurallab.tbi.starter;
 
 import io.github.adithyaneurallab.tbi.core.BoundaryInspector;
+import io.github.adithyaneurallab.tbi.core.alert.AlertNotifier;
+import io.github.adithyaneurallab.tbi.core.anomaly.AnomalyDetector;
 import io.github.adithyaneurallab.tbi.core.config.InspectorConfig;
+import io.github.adithyaneurallab.tbi.core.dispatch.AsyncEventDispatcher;
+import io.github.adithyaneurallab.tbi.core.policy.BoundaryRule;
+import io.github.adithyaneurallab.tbi.core.policy.RuleEngine;
 import io.github.adithyaneurallab.tbi.core.report.StructuredJsonLogger;
+import io.github.adithyaneurallab.tbi.core.sanitize.RedactionPolicy;
 import io.github.adithyaneurallab.tbi.core.spi.BoundaryEventListener;
 import io.github.adithyaneurallab.tbi.core.spi.PoolMetricsProvider;
 import io.github.adithyaneurallab.tbi.core.spi.TraceContextProvider;
 import io.github.adithyaneurallab.tbi.core.spi.TransactionContextProvider;
+import io.github.adithyaneurallab.tbi.core.timeline.TransactionTimelineEngine;
 import io.github.adithyaneurallab.tbi.core.tracking.ConnectionHoldTracker;
 import io.github.adithyaneurallab.tbi.http.TransactionBoundaryHttpInterceptor;
 import io.github.adithyaneurallab.tbi.jdbc.DataSourceBeanPostProcessor;
@@ -28,7 +35,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Core Spring Boot 3 auto-configuration for Transaction Boundary Inspector.
+ * Core Spring Boot 3 auto-configuration for Transaction Boundary Inspector v1.1.0.
  */
 @AutoConfiguration
 @EnableConfigurationProperties(TransactionBoundaryInspectorProperties.class)
@@ -42,9 +49,51 @@ public class TransactionBoundaryInspectorAutoConfiguration {
     }
 
     @Bean
+    @ConditionalOnMissingBean
+    public RedactionPolicy redactionPolicy(TransactionBoundaryInspectorProperties props) {
+        return RedactionPolicy.withRegexPatterns(props.getRedactionPatterns());
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public TransactionTimelineEngine transactionTimelineEngine(TransactionBoundaryInspectorProperties props) {
+        return new TransactionTimelineEngine(
+                props.getMaxCompletedTimelines(),
+                props.getMaxEventsPerTimeline(),
+                props.getSlowTransactionWarnThreshold(),
+                props.getSlowTransactionCriticalThreshold(),
+                props.getTransactionLeakThreshold(),
+                props.getRepeatedCallWarnThreshold(),
+                props.getNPlusOneThreshold()
+        );
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public AnomalyDetector anomalyDetector(TransactionBoundaryInspectorProperties props) {
+        return new AnomalyDetector(
+                props.getAnomalyMinSamples(),
+                props.getAnomalyZScoreThreshold(),
+                10_000_000.0,
+                512
+        );
+    }
+
+    @Bean
+    @ConditionalOnMissingBean
+    public RuleEngine ruleEngine(ObjectProvider<BoundaryRule> ruleProvider) {
+        List<BoundaryRule> rules = new ArrayList<>();
+        ruleProvider.orderedStream().forEach(rules::add);
+        return new RuleEngine(rules);
+    }
+
+    @Bean
     @ConditionalOnMissingBean(SpringTransactionContextProvider.class)
-    public SpringTransactionContextProvider springTransactionContextProvider() {
-        return new SpringTransactionContextProvider();
+    public SpringTransactionContextProvider springTransactionContextProvider(
+            TransactionTimelineEngine timelineEngine,
+            AnomalyDetector anomalyDetector
+    ) {
+        return new SpringTransactionContextProvider(timelineEngine, anomalyDetector);
     }
 
     @Bean
@@ -80,12 +129,28 @@ public class TransactionBoundaryInspectorAutoConfiguration {
             TraceContextProvider traceProvider,
             PoolMetricsProvider poolMetricsProvider,
             ConnectionHoldTracker tracker,
-            ObjectProvider<BoundaryEventListener> listenersProvider
+            TransactionTimelineEngine timelineEngine,
+            AnomalyDetector anomalyDetector,
+            RuleEngine ruleEngine,
+            RedactionPolicy redactionPolicy,
+            ObjectProvider<BoundaryEventListener> listenersProvider,
+            ObjectProvider<AlertNotifier> alertNotifiersProvider
     ) {
         InspectorConfig config = properties.toConfig();
-        List<BoundaryEventListener> listeners = new ArrayList<>();
-        listenersProvider.orderedStream().forEach(listeners::add);
-        return new BoundaryInspector(config, txProvider, traceProvider, poolMetricsProvider, tracker, listeners);
+        List<BoundaryEventListener> rawListeners = new ArrayList<>();
+        listenersProvider.orderedStream().forEach(rawListeners::add);
+        List<BoundaryEventListener> effectiveListeners = properties.isAsyncDispatchEnabled()
+                ? List.of(new AsyncEventDispatcher(properties.getAsyncQueueCapacity(), rawListeners))
+                : rawListeners;
+
+        List<AlertNotifier> alertNotifiers = new ArrayList<>();
+        alertNotifiersProvider.orderedStream().forEach(alertNotifiers::add);
+
+        return new BoundaryInspector(
+                config, txProvider, traceProvider, poolMetricsProvider, tracker,
+                effectiveListeners, timelineEngine, anomalyDetector, ruleEngine,
+                alertNotifiers, redactionPolicy
+        );
     }
 
     @Bean

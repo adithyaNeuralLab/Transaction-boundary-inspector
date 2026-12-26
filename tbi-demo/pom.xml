@@ -7,7 +7,7 @@
     <parent>
         <groupId>io.github.adithyaneurallab</groupId>
         <artifactId>transaction-boundary-inspector-parent</artifactId>
-        <version>1.0.0</version>
+        <version>1.1.0</version>
     </parent>
 
     <artifactId>tbi-demo</artifactId>
@@ -30,6 +30,10 @@
         <dependency>
             <groupId>io.github.adithyaneurallab</groupId>
             <artifactId>tbi-webclient</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>io.github.adithyaneurallab</groupId>
+            <artifactId>tbi-actuator</artifactId>
         </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>

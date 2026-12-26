@@ -1,7 +1,10 @@
 package io.github.adithyaneurallab.tbi.jdbc;
 
+import io.github.adithyaneurallab.tbi.core.anomaly.AnomalyDetector;
 import io.github.adithyaneurallab.tbi.core.model.TransactionSnapshot;
 import io.github.adithyaneurallab.tbi.core.spi.TransactionContextProvider;
+import io.github.adithyaneurallab.tbi.core.timeline.TransactionTimeline.TimelineEvent;
+import io.github.adithyaneurallab.tbi.core.timeline.TransactionTimelineEngine;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -11,10 +14,9 @@ import java.util.UUID;
  * Spring imperative {@link TransactionContextProvider} backed by
  * {@link TransactionSynchronizationManager}.
  *
- * <p>Evaluates {@link TransactionSynchronizationManager#isActualTransactionActive()}, captures the
- * transaction name, read-only flag, and assigns an inspector-generated correlation ID bound as a
- * transaction synchronization resource so suspended and {@code REQUIRES_NEW} transactions receive
- * distinct correlation IDs automatically.
+ * <p>Records transaction begin, synchronization callbacks ({@code beforeCommit},
+ * {@code afterCommit}, {@code afterCompletion}), and completion into the optional
+ * {@link TransactionTimelineEngine} and {@link AnomalyDetector}.
  *
  * <p><strong>Note:</strong> An active Spring transaction does <em>not</em> prove a JDBC
  * connection is checked out.
@@ -22,6 +24,22 @@ import java.util.UUID;
 public final class SpringTransactionContextProvider implements TransactionContextProvider {
 
     private static final Object CORRELATION_ID_KEY = new Object();
+
+    private volatile TransactionTimelineEngine timelineEngine;
+    private volatile AnomalyDetector anomalyDetector;
+
+    public SpringTransactionContextProvider() {
+    }
+
+    public SpringTransactionContextProvider(TransactionTimelineEngine timelineEngine, AnomalyDetector anomalyDetector) {
+        this.timelineEngine = timelineEngine;
+        this.anomalyDetector = anomalyDetector;
+    }
+
+    public void attachDiagnostics(TransactionTimelineEngine timelineEngine, AnomalyDetector anomalyDetector) {
+        this.timelineEngine = timelineEngine;
+        this.anomalyDetector = anomalyDetector;
+    }
 
     @Override
     public TransactionSnapshot currentTransaction() {
@@ -34,12 +52,6 @@ public final class SpringTransactionContextProvider implements TransactionContex
         return TransactionSnapshot.active(name, readOnly, correlationId);
     }
 
-    /**
-     * Returns the correlation ID for the currently active transaction, or {@code null} when no
-     * transaction is active. Creating a correlation ID binds it via
-     * {@link TransactionSynchronizationManager} so Spring automatically suspends and restores it
-     * across {@code REQUIRES_NEW} boundaries.
-     */
     public String currentCorrelationIdIfActive() {
         if (!TransactionSynchronizationManager.isActualTransactionActive()) {
             return null;
@@ -53,11 +65,50 @@ public final class SpringTransactionContextProvider implements TransactionContex
             return id;
         }
         String newId = UUID.randomUUID().toString();
+        String txName = TransactionSynchronizationManager.getCurrentTransactionName();
+        boolean readOnly = TransactionSynchronizationManager.isCurrentTransactionReadOnly();
+
         if (TransactionSynchronizationManager.isSynchronizationActive()) {
             TransactionSynchronizationManager.bindResource(CORRELATION_ID_KEY, newId);
+            TransactionTimelineEngine engine = this.timelineEngine;
+            if (engine != null) {
+                engine.onTransactionBegin(newId, txName, readOnly);
+            }
             TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
                 @Override
+                public void beforeCommit(boolean ro) {
+                    TransactionTimelineEngine te = timelineEngine;
+                    if (te != null) {
+                        te.onSynchronizationCallback(newId, TimelineEvent.Type.TX_SYNC_BEFORE_COMMIT, "beforeCommit(readOnly=" + ro + ")");
+                    }
+                }
+
+                @Override
+                public void afterCommit() {
+                    TransactionTimelineEngine te = timelineEngine;
+                    if (te != null) {
+                        te.onSynchronizationCallback(newId, TimelineEvent.Type.TX_SYNC_AFTER_COMMIT, "afterCommit");
+                    }
+                }
+
+                @Override
                 public void afterCompletion(int status) {
+                    String statusLabel = switch (status) {
+                        case STATUS_COMMITTED -> "COMMITTED";
+                        case STATUS_ROLLED_BACK -> "ROLLED_BACK";
+                        default -> "UNKNOWN";
+                    };
+                    TransactionTimelineEngine te = timelineEngine;
+                    if (te != null) {
+                        te.onSynchronizationCallback(newId, TimelineEvent.Type.TX_SYNC_AFTER_COMPLETION, "afterCompletion(" + statusLabel + ")");
+                        var finished = te.onTransactionComplete(newId, statusLabel);
+                        AnomalyDetector ad = anomalyDetector;
+                        if (finished != null && ad != null) {
+                            ad.observe(AnomalyDetector.MetricKind.TRANSACTION_DURATION,
+                                    txName != null ? txName : "anonymous-tx",
+                                    finished.totalDurationNanos());
+                        }
+                    }
                     if (TransactionSynchronizationManager.hasResource(CORRELATION_ID_KEY)) {
                         TransactionSynchronizationManager.unbindResourceIfPossible(CORRELATION_ID_KEY);
                     }
