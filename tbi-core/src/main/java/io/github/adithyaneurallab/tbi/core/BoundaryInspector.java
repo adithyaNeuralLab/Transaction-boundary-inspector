@@ -230,8 +230,11 @@ public final class BoundaryInspector {
         String recommendation = RecommendationEngine.recommend(evidence, startOutcome);
 
         if (tx.correlationId() != null) {
+            final Severity startSeverity = severity;
+            final UrlSanitizer.SanitizedDestination finalDest = dest;
+            final String finalMethod = normalizeMethod(request.method());
             safeRun(() -> timelineEngine.onHttpStart(
-                    tx.correlationId(), normalizeMethod(request.method()), dest.host(), dest.routeTemplate(), evidence, severity));
+                    tx.correlationId(), finalMethod, finalDest.host(), finalDest.routeTemplate(), evidence, startSeverity));
         }
 
         BoundaryEvent startEvent = new BoundaryEvent(
