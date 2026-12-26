@@ -1,0 +1,25 @@
+server:
+  port: 0
+
+spring:
+  application:
+    name: tbi-demo
+  datasource:
+    url: jdbc:h2:mem:tbi-demo;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+
+tbi:
+  enabled: true
+  application-packages:
+    - io.github.adithyaneurallab.tbi.demo
+  excluded-destinations:
+    - /actuator
+  connection-held-threshold: 50ms
+  max-stack-depth: 8
+  sampling-rate: 1.0
+  emit-inactive-calls: true
+  strict-mode: false
+  structured-json-logging: true
+  wrap-data-sources: true

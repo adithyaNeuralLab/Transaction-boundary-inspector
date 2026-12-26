@@ -1,0 +1,5 @@
+tbi:
+  strict-mode: true
+  strict-mode-block-on-transaction-active: true
+  strict-mode-block-on-connection-held: true
+  strict-mode-block-on-unknown: false
